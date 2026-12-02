@@ -1,193 +1,196 @@
-"""
-PilihTerbaik - SPK pemilihan guru dan pegawai terbaik (metode MOORA)
-Jurnal acuan: Manurung (2018), Jurnal SIMETRIS 9(1), 701-706.
-
-Cara menjalankan:
-    pip install streamlit pandas numpy
-    streamlit run app.py
+"""SPK Kelayakan Pemberian Pinjaman (Jaminan BPKB) - Fuzzy Tsukamoto
+Jalankan:  streamlit run app.py
 """
 import numpy as np
 import pandas as pd
 import streamlit as st
 
-# ---------------------------------------------------------------
-# 1. DATA AWAL (Tabel 1 dan Tabel 3 pada jurnal)
-# ---------------------------------------------------------------
-NAMA_KRITERIA = [
-    "Common Sense", "Verbalisasi Ide", "Sistematika Berpikir",
-    "Penalaran dan Solusi Real", "Konsentrasi", "Logika Praktis",
-    "Fleksibilitas Berpikir", "Imajinasi Kreatif", "Antisipasi",
-    "Potensi Kecerdasan", "Energi Psikis", "Ketelitian dan Tanggung Jawab",
-    "Kehati-hatian, Pengendalian Perasaan", "Dorongan Berprestasi",
-    "Vitalitas dan Perencanaan", "Dominance", "Influence", "Steadiness",
-    "Compliance",
+st.set_page_config(page_title="SPK Kelayakan Pinjaman – Fuzzy Tsukamoto", page_icon="💳", layout="wide")
+
+# ----------------------------------------------------------------------------
+# 1. Inti metode Fuzzy Tsukamoto
+# ----------------------------------------------------------------------------
+def turun(x, lo, hi):
+    """Representasi linear turun (himpunan RENDAH)."""
+    if x <= lo:
+        return 1.0
+    if x >= hi:
+        return 0.0
+    return (hi - x) / (hi - lo)
+
+
+def naik(x, lo, hi):
+    """Representasi linear naik (himpunan TINGGI)."""
+    if x <= lo:
+        return 0.0
+    if x >= hi:
+        return 1.0
+    return (x - lo) / (hi - lo)
+
+
+def fuzzifikasi(x, lo, hi):
+    return {"Rendah": turun(x, lo, hi), "Tinggi": naik(x, lo, hi)}
+
+
+# Basis aturan: (Penghasilan, Pinjaman, Jaminan) -> Keputusan
+RULES = [
+    ("Tinggi", "Rendah", "Tinggi", "Layak"),
+    ("Tinggi", "Rendah", "Rendah", "Layak"),
+    ("Tinggi", "Tinggi", "Tinggi", "Layak"),
+    ("Tinggi", "Tinggi", "Rendah", "Tidak Layak"),
+    ("Rendah", "Rendah", "Tinggi", "Layak"),
+    ("Rendah", "Rendah", "Rendah", "Tidak Layak"),
+    ("Rendah", "Tinggi", "Tinggi", "Tidak Layak"),
+    ("Rendah", "Tinggi", "Rendah", "Tidak Layak"),
 ]
-DATA_ALTERNATIF = {
-    "Adi Sitorus, S.Pd":        [90, 95, 90, 95, 95, 85, 90, 90, 90, 90, 95, 90, 90, 95, 85, 85, 95, 90, 95],
-    "Lestari Hutagalung, S.Pd": [90, 90, 80, 90, 90, 85, 85, 80, 85, 90, 90, 85, 90, 80, 90, 85, 90, 85, 90],
-    "Dame Sirait, S.Pd":        [80, 80, 90, 90, 80, 80, 90, 80, 90, 85, 80, 85, 85, 80, 80, 90, 80, 85, 90],
-    "Dedi Sitanggang, S.Pd":    [90, 85, 90, 90, 80, 80, 80, 80, 90, 85, 85, 90, 80, 85, 85, 80, 95, 80, 90],
+
+
+def z_dari_alpha(alpha, konsekuen, zmin, zmax):
+    """Invers fungsi keanggotaan output yang monoton."""
+    if konsekuen == "Layak":          # monoton naik
+        return zmin + alpha * (zmax - zmin)
+    return zmax - alpha * (zmax - zmin)  # Tidak Layak: monoton turun
+
+
+def inferensi(p, j, k, cfg):
+    mp = fuzzifikasi(p, *cfg["penghasilan"])
+    mj = fuzzifikasi(j, *cfg["pinjaman"])
+    mk = fuzzifikasi(k, *cfg["jaminan"])
+    zmin, zmax = cfg["z"]
+    baris = []
+    for i, (a, b, c, out) in enumerate(RULES, 1):
+        alpha = min(mp[a], mj[b], mk[c])            # operator AND = min
+        z = z_dari_alpha(alpha, out, zmin, zmax)
+        baris.append({"Aturan": f"R{i}", "Penghasilan": a, "Pinjaman": b, "Jaminan": c,
+                      "Then": out, "α (fire strength)": alpha, "z": z, "α·z": alpha * z})
+    tbl = pd.DataFrame(baris)
+    total_a = tbl["α (fire strength)"].sum()
+    z_akhir = tbl["α·z"].sum() / total_a if total_a > 0 else 0.0   # rata-rata terbobot
+    return mp, mj, mk, tbl, z_akhir
+
+
+def keputusan(z, ambang):
+    return "DITERIMA (Layak)" if z >= ambang else "DITOLAK (Tidak Layak)"
+
+
+def rp(v):
+    return "Rp " + f"{v:,.0f}".replace(",", ".")
+
+
+# ----------------------------------------------------------------------------
+# 2. Sidebar: parameter model
+# ----------------------------------------------------------------------------
+st.sidebar.header("⚙️ Parameter Himpunan Fuzzy")
+st.sidebar.caption("Batas bawah = keanggotaan 'Rendah' penuh; batas atas = 'Tinggi' penuh.")
+
+
+def rentang(label, lo, hi, step):
+    c1, c2 = st.sidebar.columns(2)
+    a = c1.number_input(f"{label} min", value=lo, step=step, min_value=0)
+    b = c2.number_input(f"{label} max", value=hi, step=step, min_value=0)
+    return a, b
+
+
+cfg = {
+    "penghasilan": rentang("Penghasilan", 2_000_000, 10_000_000, 500_000),
+    "pinjaman": rentang("Pinjaman", 5_000_000, 50_000_000, 1_000_000),
+    "jaminan": rentang("Jaminan", 20_000_000, 150_000_000, 5_000_000),
+    "z": (0, 100),
 }
-ATRIBUT = ["Keuntungan", "Biaya"]
+ambang = st.sidebar.slider("Ambang keputusan (skor z ≥ ambang → diterima)", 0, 100, 50)
 
+for nama, (lo, hi) in list(cfg.items())[:3]:
+    if lo >= hi:
+        st.sidebar.error(f"Batas {nama}: min harus < max.")
+        st.stop()
 
-def kode_kolom(n):
-    """Kode kriteria berdasarkan urutan baris: C1, C2, ..., Cn."""
-    return [f"C{i + 1}" for i in range(n)]
+# ----------------------------------------------------------------------------
+# 3. Halaman utama
+# ----------------------------------------------------------------------------
+st.title("💳 SPK Kelayakan Pemberian Pinjaman")
+st.caption("Studi kasus: perusahaan pembiayaan dengan jaminan BPKB · Metode: Fuzzy Inference System Tsukamoto")
 
+tab1, tab2, tab3 = st.tabs(["🧮 Simulasi Satu Nasabah", "📋 Penilaian Banyak Nasabah", "ℹ️ Tentang Metode"])
 
-def data_awal():
-    crit = pd.DataFrame({
-        "Kriteria": NAMA_KRITERIA,
-        "Atribut": ["Keuntungan"] * len(NAMA_KRITERIA),  # semua benefit (jurnal)
-        "Bobot": [1.0] * len(NAMA_KRITERIA),             # bobot 1 = persamaan 3 jurnal
+# ---- Tab 1 -----------------------------------------------------------------
+with tab1:
+    c1, c2, c3 = st.columns(3)
+    p = c1.number_input("Penghasilan per bulan (Rp)", 0, 1_000_000_000, 8_000_000, 500_000)
+    j = c2.number_input("Jumlah pinjaman diajukan (Rp)", 0, 1_000_000_000, 15_000_000, 1_000_000)
+    k = c3.number_input("Nilai taksiran jaminan BPKB (Rp)", 0, 5_000_000_000, 100_000_000, 5_000_000)
+
+    mp, mj, mk, tbl, z = inferensi(p, j, k, cfg)
+
+    st.subheader("1️⃣ Fuzzifikasi")
+    f1, f2, f3 = st.columns(3)
+    for col, nm, m in ((f1, "Penghasilan", mp), (f2, "Pinjaman", mj), (f3, "Jaminan", mk)):
+        col.markdown(f"**{nm}**")
+        col.write(f"μ Rendah = `{m['Rendah']:.4f}`")
+        col.write(f"μ Tinggi = `{m['Tinggi']:.4f}`")
+
+    with st.expander("Lihat grafik fungsi keanggotaan"):
+        g1, g2, g3 = st.columns(3)
+        for col, nm, (lo, hi), val in ((g1, "penghasilan", cfg["penghasilan"], p),
+                                       (g2, "pinjaman", cfg["pinjaman"], j),
+                                       (g3, "jaminan", cfg["jaminan"], k)):
+            xs = np.linspace(lo * 0.5, hi * 1.2, 120)
+            df = pd.DataFrame({"Rendah": [turun(x, lo, hi) for x in xs],
+                               "Tinggi": [naik(x, lo, hi) for x in xs]}, index=xs.round(0))
+            col.markdown(f"**{nm.capitalize()}** (input: {rp(val)})")
+            col.line_chart(df, height=200)
+
+    st.subheader("2️⃣ Inferensi: α-predikat dan nilai z tiap aturan")
+    st.dataframe(tbl.style.format({"α (fire strength)": "{:.4f}", "z": "{:.2f}", "α·z": "{:.2f}"}),
+                 use_container_width=True, hide_index=True)
+
+    st.subheader("3️⃣ Defuzzifikasi (rata-rata terbobot)")
+    sa, saz = tbl["α (fire strength)"].sum(), tbl["α·z"].sum()
+    st.latex(rf"z^* = \frac{{\sum \alpha_i z_i}}{{\sum \alpha_i}} = \frac{{{saz:.2f}}}{{{sa:.4f}}} = {z:.2f}")
+
+    st.subheader("4️⃣ Keputusan")
+    m1, m2 = st.columns([1, 2])
+    m1.metric("Skor kelayakan (z*)", f"{z:.2f}", delta=f"{z - ambang:+.2f} dari ambang {ambang}")
+    (m2.success if z >= ambang else m2.error)(f"### {keputusan(z, ambang)}")
+
+# ---- Tab 2 -----------------------------------------------------------------
+with tab2:
+    st.write("Edit tabel di bawah (tambah/hapus baris bebas), lalu lihat peringkat kelayakan.")
+    contoh = pd.DataFrame({
+        "Nama": ["Andi", "Budi", "Citra", "Dewi", "Eko"],
+        "Penghasilan": [8_000_000, 3_000_000, 6_000_000, 4_500_000, 9_500_000],
+        "Pinjaman": [15_000_000, 40_000_000, 20_000_000, 10_000_000, 45_000_000],
+        "Jaminan": [100_000_000, 45_000_000, 80_000_000, 30_000_000, 140_000_000],
     })
-    alt = pd.DataFrame([[nama] + nilai for nama, nilai in DATA_ALTERNATIF.items()],
-                       columns=["Nama"] + kode_kolom(len(NAMA_KRITERIA)))
-    return crit, alt
+    data = st.data_editor(contoh, num_rows="dynamic", use_container_width=True)
 
+    hasil = []
+    for _, r in data.dropna().iterrows():
+        *_, zi = inferensi(r["Penghasilan"], r["Pinjaman"], r["Jaminan"], cfg)
+        hasil.append({**r.to_dict(), "Skor z": round(zi, 2), "Keputusan": keputusan(zi, ambang)})
+    if hasil:
+        out = pd.DataFrame(hasil).sort_values("Skor z", ascending=False).reset_index(drop=True)
+        out.insert(0, "Peringkat", out.index + 1)
+        st.dataframe(out, use_container_width=True, hide_index=True)
+        st.bar_chart(out.set_index("Nama")["Skor z"])
+        st.download_button("⬇️ Unduh hasil (CSV)", out.to_csv(index=False).encode("utf-8"),
+                           "hasil_kelayakan.csv", "text/csv")
 
-# ---------------------------------------------------------------
-# 2. INTI PERHITUNGAN MOORA
-# ---------------------------------------------------------------
-def moora(crit, alt):
-    """Mengembalikan (penyebut, matriks normalisasi, tabel hasil berperingkat)."""
-    kode = kode_kolom(len(crit))
+# ---- Tab 3 -----------------------------------------------------------------
+with tab3:
+    st.markdown("""
+**Variabel**
+- Input: Penghasilan, Jumlah Pinjaman, Nilai Jaminan BPKB (masing-masing himpunan *Rendah* & *Tinggi*, representasi linear).
+- Output: skor kelayakan *z* (0–100) dengan himpunan *Tidak Layak* (monoton turun) dan *Layak* (monoton naik).
 
-    # Langkah 2: matriks keputusan X (baris = alternatif, kolom = kriteria)
-    X = alt[kode].apply(pd.to_numeric, errors="coerce").fillna(0.0)
-
-    # Langkah 3: normalisasi  x* = x / akar(jumlah kuadrat satu kolom)
-    penyebut = np.sqrt((X ** 2).sum())
-    norm = X.div(penyebut.replace(0, np.nan)).fillna(0.0)
-
-    # Langkah 4: optimasi  Yi = sum(w*x*) benefit - sum(w*x*) cost
-    bobot = pd.to_numeric(crit["Bobot"], errors="coerce").fillna(0.0).to_numpy()
-    is_cost = (crit["Atribut"] == "Biaya").to_numpy()
-    terbobot = norm * bobot                      # w * x*
-    sum_benefit = terbobot.loc[:, ~is_cost].sum(axis=1)
-    sum_cost = terbobot.loc[:, is_cost].sum(axis=1)
-
-    hasil = pd.DataFrame({
-        "Nama": alt["Nama"].to_numpy(),
-        "Σ Keuntungan": sum_benefit.to_numpy(),
-        "Σ Biaya": sum_cost.to_numpy(),
-        "Yi": (sum_benefit - sum_cost).to_numpy(),
-    })
-
-    # Langkah 5: peringkat dari Yi terbesar (nilai sama = peringkat sama)
-    hasil["Peringkat"] = hasil["Yi"].round(6).rank(ascending=False, method="min").astype(int)
-    hasil = hasil.sort_values(["Peringkat", "Nama"]).reset_index(drop=True)
-    return penyebut, norm, hasil
-
-
-# ---------------------------------------------------------------
-# 3. ANTARMUKA STREAMLIT
-# ---------------------------------------------------------------
-def selaraskan(alt, kode):
-    """Samakan kolom tabel alternatif dengan jumlah kriteria saat ini."""
-    alt = alt.copy()
-    if "Nama" not in alt:
-        alt.insert(0, "Nama", "")
-    for k in kode:
-        if k not in alt:
-            alt[k] = 0.0
-    return alt[["Nama"] + kode]
-
-
-def main():
-    st.set_page_config(page_title="PilihTerbaik - MOORA", page_icon="🏅", layout="wide")
-    st.title("🏅 PilihTerbaik")
-    st.caption("SPK pemilihan guru dan pegawai terbaik dengan metode MOORA")
-
-    # Simpan data di session_state agar tidak hilang saat halaman dimuat ulang
-    if "crit_live" not in st.session_state:
-        crit, alt = data_awal()
-        st.session_state.update(crit_base=crit, crit_live=crit,
-                                alt_base=alt, alt_live=alt, alt_n=len(crit))
-
-    tab1, tab2, tab3 = st.tabs(["1 · Kriteria", "2 · Alternatif", "3 · Hasil & Peringkat"])
-
-    # ---- Tab Kriteria ----
-    with tab1:
-        st.write("Atribut **Keuntungan** dijumlahkan, **Biaya** dikurangkan. "
-                 "Bobot 1 untuk semua kriteria sama dengan persamaan 3 jurnal. "
-                 "Kode kriteria mengikuti urutan baris (C1, C2, ...).")
-        crit = st.data_editor(
-            st.session_state.crit_base, num_rows="dynamic", use_container_width=True,
-            key="ed_crit",
-            column_config={
-                "Atribut": st.column_config.SelectboxColumn(options=ATRIBUT, required=True),
-                "Bobot": st.column_config.NumberColumn(min_value=0.0, step=0.1),
-            })
-        crit = crit.reset_index(drop=True)
-        crit["Kriteria"] = crit["Kriteria"].fillna("")
-        crit["Atribut"] = crit["Atribut"].where(crit["Atribut"].isin(ATRIBUT), "Keuntungan")
-        crit["Bobot"] = pd.to_numeric(crit["Bobot"], errors="coerce").fillna(1.0)
-        st.session_state.crit_live = crit
-        if st.button("Muat ulang data jurnal"):
-            st.session_state.clear()
-            st.rerun()
-
-    n = len(st.session_state.crit_live)
-    kode = kode_kolom(n)
-
-    # ---- Tab Alternatif ----
-    with tab2:
-        if n == 0:
-            st.warning("Tambahkan minimal satu kriteria.")
-        else:
-            if st.session_state.alt_n != n:     # jumlah kriteria berubah
-                st.session_state.alt_base = selaraskan(st.session_state.alt_live, kode)
-                st.session_state.alt_n = n
-            st.write("Isi nilai tiap kriteria (misalnya skala 0-100). Tambah baris untuk alternatif baru.")
-            cfg = {k: st.column_config.NumberColumn(
-                       k, help=str(st.session_state.crit_live["Kriteria"].iloc[i]),
-                       min_value=0.0, step=1.0)
-                   for i, k in enumerate(kode)}
-            alt = st.data_editor(st.session_state.alt_base, num_rows="dynamic",
-                                 use_container_width=True, key=f"ed_alt_{n}",
-                                 column_config=cfg)
-            alt = alt.reset_index(drop=True)
-            alt["Nama"] = alt["Nama"].fillna("").astype(str)
-            st.session_state.alt_live = alt
-
-    # ---- Tab Hasil ----
-    with tab3:
-        crit = st.session_state.crit_live
-        alt = st.session_state.alt_live
-        alt = alt[alt["Nama"].str.strip() != ""].reset_index(drop=True) if n else alt
-        if n == 0 or alt.empty:
-            st.info("Belum ada data kriteria atau alternatif.")
-            return
-        alt = selaraskan(alt, kode)
-        penyebut, norm, hasil = moora(crit, alt)
-
-        terbaik = hasil[hasil["Peringkat"] == 1]
-        st.success("🏆 Rekomendasi terbaik: **" + " / ".join(terbaik["Nama"]) +
-                   f"**  (Yi = {terbaik['Yi'].iloc[0]:.2f})")
-
-        st.subheader("Peringkat")
-        st.dataframe(hasil[["Peringkat", "Nama", "Σ Keuntungan", "Σ Biaya", "Yi"]]
-                     .style.format({"Σ Keuntungan": "{:.3f}", "Σ Biaya": "{:.3f}", "Yi": "{:.4f}"}),
-                     use_container_width=True, hide_index=True)
-        st.bar_chart(hasil.set_index("Nama")["Yi"])
-
-        with st.expander("Langkah 1: matriks keputusan (X)"):
-            st.dataframe(alt.set_index("Nama"), use_container_width=True)
-        with st.expander("Langkah 2: normalisasi  x* = x / akar(Σx²)"):
-            tampil = norm.copy()
-            tampil.index = alt["Nama"]
-            tampil.loc["Penyebut"] = penyebut
-            st.dataframe(tampil.style.format("{:.3f}"), use_container_width=True)
-        with st.expander("Langkah 3: Yi = Σ benefit − Σ cost"):
-            for _, r in hasil.iterrows():
-                st.write(f"**{r['Nama']}**: {r['Σ Keuntungan']:.3f} − {r['Σ Biaya']:.3f} = **{r['Yi']:.3f}**")
-
-        st.download_button("Unduh hasil (CSV)",
-                           hasil.to_csv(index=False, sep=";", decimal=","),
-                           file_name="hasil_moora.csv", mime="text/csv")
-
-
-if __name__ == "__main__":
-    main()
+**Langkah Tsukamoto**
+1. Fuzzifikasi → derajat keanggotaan tiap input.
+2. Evaluasi 8 aturan IF–THEN, α = min(μ penghasilan, μ pinjaman, μ jaminan).
+3. Tiap aturan menghasilkan z_i dari invers fungsi keanggotaan konsekuen.
+4. Defuzzifikasi rata-rata terbobot: z* = Σ(α_i·z_i) / Σα_i.
+5. Keputusan: z* ≥ ambang → diterima.
+""")
+    st.markdown("**Basis aturan**")
+    st.dataframe(pd.DataFrame(RULES, columns=["Penghasilan", "Pinjaman", "Jaminan", "Keputusan"])
+                 .rename_axis("Aturan").reset_index().assign(Aturan=lambda d: "R" + (d["Aturan"] + 1).astype(str)),
+                 hide_index=True, use_container_width=True)
+    st.caption("Parameter dan aturan adalah asumsi model; sesuaikan dengan kebijakan kredit perusahaan.")
